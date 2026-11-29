@@ -77,10 +77,13 @@ fun letterOf(c: Contact): String {
  Modifier.fillMaxWidth().background(Brush.horizontalGradient(listOf(Green, Navy))).padding(horizontal = 6.dp, vertical = 10.dp),
  verticalAlignment = Alignment.CenterVertically, content = content)
 
+val AvatarColors = listOf(0xFF1A73E8, 0xFF188038, 0xFFD93025, 0xFFE37400, 0xFF9334E6, 0xFF129EAF, 0xFFC2185B, 0xFF5F6368)
+fun avatarColor(c: Contact): Color = Color(AvatarColors[(c.name.trim().hashCode() and 0x7fffffff) % AvatarColors.size])
+
 @Composable fun Avatar(c: Contact, size: Dp) {
  val bm = remember(c.photo) { if (c.photo.isNotBlank() && File(c.photo).exists()) BitmapFactory.decodeFile(c.photo)?.asImageBitmap() else null }
  if (bm != null) Image(bm, null, Modifier.size(size).clip(CircleShape), contentScale = ContentScale.Crop)
- else Box(Modifier.size(size).clip(CircleShape).background(Brush.linearGradient(listOf(Green, Lime))), Alignment.Center) {
+ else Box(Modifier.size(size).clip(CircleShape).background(avatarColor(c)), Alignment.Center) {
   Text(c.name.trim().take(1).ifBlank { "#" }, color = Color.White, fontSize = (size.value / 2.2).sp, fontWeight = FontWeight.Bold) }
 }
 
@@ -88,8 +91,16 @@ fun letterOf(c: Contact): String {
  val ctx = LocalContext.current
  val lockPrefs = remember { ctx.getSharedPreferences("p", Context.MODE_PRIVATE) }
  var unlocked by remember { mutableStateOf(!lockPrefs.getBoolean("lock_enabled", false)) }
+ var crash by remember { mutableStateOf(ctx.getSharedPreferences("crash", 0).getString("trace", "") ?: "") }
  if (unlocked) AppUnlockedContent(dao, onBiometricUnlock)
  else LockScreen(onPinCorrect = { unlocked = true }, onBiometric = { onBiometricUnlock { unlocked = true } })
+ if (crash.isNotBlank()) AlertDialog({ }, title = { Text("برنامه دفعه قبل بسته شد") },
+  text = { Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+   Text("متن خطای زیر را کپی کنید و برای سازنده بفرستید:", fontSize = 12.sp)
+   Text(crash, fontSize = 10.sp)
+  } },
+  confirmButton = { TextButton({ copyText(ctx, "crash", crash) }) { Text("کپی متن خطا") } },
+  dismissButton = { TextButton({ ctx.getSharedPreferences("crash", 0).edit().clear().apply(); crash = "" }) { Text("بستن") } })
 }
 
 @Composable private fun AppUnlockedContent(dao: PhoneDao, onBiometricUnlock: ((() -> Unit) -> Unit)) {
@@ -314,11 +325,11 @@ fun letterOf(c: Contact): String {
     else -> filtered.sortedBy { it.name.lowercase() }
    }
    Scaffold(snackbarHost = { SnackbarHost(snack) }, floatingActionButton = {
-    FloatingActionButton({ editing = null; screen = "edit" }, containerColor = Green, contentColor = Color.White) {
+    FloatingActionButton({ editing = null; screen = "edit" }, containerColor = Color(0xFFC2E7FF), contentColor = Color(0xFF001D35), shape = RoundedCornerShape(18.dp)) {
      Icon(Icons.Default.Add, "افزودن")
     }
    }) { pad ->
-    Column(Modifier.padding(pad).fillMaxSize().background(Color(0xFFF5F7FB))) {
+    Column(Modifier.padding(pad).fillMaxSize().background(Color.White)) {
      if (sel.isNotEmpty()) Bar {
       IconButton({ sel = emptySet() }) { Icon(Icons.Default.Close, null, tint = Color.White) }
       Text("${sel.size} انتخاب", color = Color.White, modifier = Modifier.weight(1f))
@@ -359,11 +370,10 @@ fun letterOf(c: Contact): String {
         DropdownMenuItem({ Text("ذخیره انتخاب‌شده‌ها در مخاطبین گوشی") }, { selMenu = false; push(all.filter { it.id in sel }) })
        }
       }
-     } else Bar {
-      Image(painterResource(R.drawable.ic_launcher), null, Modifier.size(36.dp).clip(CircleShape).background(Color.White))
-      Text("  دفتر تلفن رایان سیستم", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+     } else Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).clip(RoundedCornerShape(30.dp))
+      .background(Color(0xFFE9EEF6)).padding(horizontal = 4.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
       Box {
-       IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, null, tint = Color.White) }
+       IconButton({ menu = true }) { Icon(Icons.Default.Menu, "منو", tint = Navy) }
        DropdownMenu(menu, { menu = false }) {
         DropdownMenuItem({ Text("انتخاب همه مخاطبین") }, { menu = false; chooseContacts({ true }, "همه") })
         DropdownMenuItem({ Text("انتخاب فقط بدون شماره‌ها") }, { menu = false; chooseContacts({ it.phoneList.isEmpty() }, "بدون شماره") })
@@ -390,6 +400,12 @@ fun letterOf(c: Contact): String {
         DropdownMenuItem({ Text("درباره ما") }, { menu = false; screen = "about" })
        }
       }
+      TextField(q, { q = it }, Modifier.weight(1f), singleLine = true,
+       placeholder = { Text("جستجو در ${all.size} مخاطب", color = Color(0xFF5F6368)) },
+       trailingIcon = { if (q.isNotEmpty()) IconButton({ q = "" }) { Icon(Icons.Default.Close, "پاک کردن جستجو", tint = Color(0xFF5F6368)) } },
+       colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+        focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
+      Image(painterResource(R.drawable.ic_launcher), null, Modifier.padding(end = 6.dp).size(32.dp).clip(CircleShape).background(Color.White))
       DropdownMenu(sortMenu, { sortMenu = false }) {
        DropdownMenuItem({ Text("مرتب‌سازی بر اساس نام") }, { sortMenu = false; sortMode = "name" })
        DropdownMenuItem({ Text("علاقه‌مندی‌ها در ابتدا") }, { sortMenu = false; sortMode = "fav" })
@@ -399,15 +415,6 @@ fun letterOf(c: Contact): String {
        DropdownMenuItem({ Text("آخرین تغییر") }, { sortMenu = false; sortMode = "updated" })
       }
      }
-     OutlinedTextField(q, { q = it }, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-      placeholder = { Text("جستجوی نام، شماره، ایمیل یا سازمان") },
-      leadingIcon = { Icon(Icons.Default.Search, null, tint = Green) },
-      trailingIcon = { if (q.isNotEmpty()) IconButton({ q = "" }) { Icon(Icons.Default.Close, "پاک کردن جستجو") } },
-      singleLine = true, shape = RoundedCornerShape(26.dp),
-      colors = OutlinedTextFieldDefaults.colors(
-       focusedBorderColor = Green, unfocusedBorderColor = Color(0xFFE1E6ED),
-       focusedContainerColor = Color.White, unfocusedContainerColor = Color.White
-      ))
      LazyRow(Modifier.padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
       item { FilterChip(filter == "all", { filter = "all" }, { Text("همه (${all.size})") }) }
       item { FilterChip(filter == "fav", { filter = "fav" }, { Text("علاقه‌مندی‌ها (${all.count { it.fav }})") }) }
@@ -421,7 +428,7 @@ fun letterOf(c: Contact): String {
       Text("نمایش ${shown.size} از ${all.size} مخاطب", color = Color.Gray, fontSize = 12.sp)
       Text(if (sel.isNotEmpty()) "${sel.size} انتخاب شده" else "برای انتخاب، لمس طولانی کنید", color = Color.Gray, fontSize = 12.sp)
      }
-     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 88.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 88.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
       val groupedShown = if (sortMode == "name") shown.groupBy { letterOf(it) } else mapOf("" to shown)
       groupedShown.forEach { (letter, part) ->
        if (letter.isNotEmpty()) stickyHeader(key = "h_$letter") {
@@ -430,8 +437,8 @@ fun letterOf(c: Contact): String {
        }
       items(part, key = { it.id }) { c ->
        fun toggle() { sel = if (c.id in sel) sel - c.id else sel + c.id }
-       Card(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = if (c.id in sel) Color(0xFFE6F4FA) else Color.White),
+       Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp),
+        colors = CardDefaults.cardColors(containerColor = if (c.id in sel) Color(0xFFD3E3FD) else Color.Transparent),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)) {
         Row(Modifier.fillMaxWidth()
          .combinedClickable(onClick = { if (sel.isNotEmpty()) toggle() else { detailContact = c; screen = "detail" } }, onLongClick = { toggle() })
@@ -544,23 +551,21 @@ fun letterOf(c: Contact): String {
   } }) }
 }
 
-@Composable private fun DetailAction(icon: ImageVector, label: String, enabled: Boolean, tint: Color, onClick: () -> Unit) {
- Column(Modifier.clip(RoundedCornerShape(14.dp)).clickable(enabled = enabled, onClick = onClick).padding(horizontal = 12.dp, vertical = 6.dp),
-  horizontalAlignment = Alignment.CenterHorizontally) {
-  Box(Modifier.size(46.dp).clip(CircleShape).background(if (enabled) tint.copy(alpha = 0.12f) else Color(0xFFEDEFF3)), Alignment.Center) {
-   Icon(icon, label, tint = if (enabled) tint else Color.LightGray)
-  }
+@Composable private fun RowScope.DetailAction(icon: ImageVector, label: String, enabled: Boolean, onClick: () -> Unit) {
+ Column(Modifier.weight(1f).clip(RoundedCornerShape(20.dp)).background(if (enabled) Color(0xFFD3E3FD) else Color(0xFFEEF1F6))
+  .clickable(enabled = enabled, onClick = onClick).padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+  Icon(icon, label, tint = if (enabled) Color(0xFF041E49) else Color.LightGray)
   Spacer(Modifier.height(4.dp))
-  Text(label, fontSize = 12.sp, color = if (enabled) Navy else Color.Gray)
+  Text(label, fontSize = 12.sp, color = if (enabled) Color(0xFF041E49) else Color.Gray)
  }
 }
 
 @Composable private fun DetailRow(icon: ImageVector, title: String, value: String, onClick: (() -> Unit)? = null) {
- Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(vertical = 6.dp),
+ Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(vertical = 8.dp),
   verticalAlignment = Alignment.CenterVertically) {
-  Icon(icon, null, tint = Sky, modifier = Modifier.size(22.dp))
-  Spacer(Modifier.width(14.dp))
-  Column(Modifier.weight(1f)) { Text(value, color = Color(0xFF172B4D)); Text(title, color = Color.Gray, fontSize = 11.sp) }
+  Icon(icon, null, tint = Color(0xFF444746), modifier = Modifier.size(22.dp))
+  Spacer(Modifier.width(18.dp))
+  Column(Modifier.weight(1f)) { Text(value, color = Color(0xFF1F1F1F), fontSize = 16.sp); Text(title, color = Color(0xFF5F6368), fontSize = 12.sp) }
  }
 }
 
@@ -576,63 +581,58 @@ fun letterOf(c: Contact): String {
   if (numbers.size == 1) { if (kind == "call") onCall(numbers[0]) else onSms(numbers[0]) } else chooseKind = kind
  }
  val fmt = remember { java.text.SimpleDateFormat("yyyy/MM/dd  HH:mm", java.util.Locale.getDefault()) }
- Column(Modifier.fillMaxSize().background(Color(0xFFF5F7FB))) {
-  Box(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Green, Navy)))) {
-   Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-    IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "بازگشت", tint = Color.White) }
-    Spacer(Modifier.weight(1f))
-    if (c.fav) Icon(Icons.Default.Star, "علاقه‌مندی", tint = Color(0xFFFFD54F))
-    Box { IconButton({ more = true }) { Icon(Icons.Default.MoreVert, "بیشتر", tint = Color.White) }
-     DropdownMenu(more, { more = false }) {
-      DropdownMenuItem(text = { Text(if (c.fav) "حذف از علاقه‌مندی‌ها" else "افزودن به علاقه‌مندی‌ها") }, onClick = { more = false; onFavorite() })
-      DropdownMenuItem(text = { Text("ویرایش مخاطب") }, onClick = { more = false; onEdit() })
-      DropdownMenuItem(text = { Text("اشتراک‌گذاری مخاطب") }, onClick = { more = false; onShare() })
-      if (hasNumbers) DropdownMenuItem(text = { Text("کپی شماره") }, onClick = { more = false; copyText(ctx, "phone", numbers.joinToString("\n")) })
-      DropdownMenuItem(text = { Text("حذف مخاطب") }, onClick = { more = false; confirmDelete = true })
-     }
+ val card = Color(0xFFF0F4F9)
+ Column(Modifier.fillMaxSize().background(Color.White)) {
+  Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+   IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "بازگشت", tint = Color(0xFF1F1F1F)) }
+   Spacer(Modifier.weight(1f))
+   IconButton(onFavorite) { Icon(Icons.Default.Star, if (c.fav) "حذف از علاقه‌مندی‌ها" else "افزودن به علاقه‌مندی‌ها", tint = if (c.fav) Color(0xFFFFB300) else Color(0xFFBDC1C6)) }
+   IconButton(onEdit) { Icon(Icons.Default.Edit, "ویرایش", tint = Color(0xFF1F1F1F)) }
+   Box { IconButton({ more = true }) { Icon(Icons.Default.MoreVert, "بیشتر", tint = Color(0xFF1F1F1F)) }
+    DropdownMenu(more, { more = false }) {
+     DropdownMenuItem(text = { Text(if (c.fav) "حذف از علاقه‌مندی‌ها" else "افزودن به علاقه‌مندی‌ها") }, onClick = { more = false; onFavorite() })
+     DropdownMenuItem(text = { Text("اشتراک‌گذاری مخاطب") }, onClick = { more = false; onShare() })
+     if (hasNumbers) DropdownMenuItem(text = { Text("کپی شماره") }, onClick = { more = false; copyText(ctx, "phone", numbers.joinToString("\n")) })
+     DropdownMenuItem(text = { Text("حذف مخاطب") }, onClick = { more = false; confirmDelete = true })
     }
-   }
-   Column(Modifier.fillMaxWidth().padding(top = 50.dp, bottom = 22.dp, start = 16.dp, end = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-    Avatar(c, 104.dp)
-    Spacer(Modifier.height(10.dp))
-    Text(c.name.ifBlank { "بدون نام" }, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color.White, textAlign = TextAlign.Center)
-    val sub = listOf(c.org, c.grp).filter { it.isNotBlank() }.joinToString(" • ")
-    if (sub.isNotBlank()) Text(sub, color = Color(0xDDFFFFFF), fontSize = 13.sp)
    }
   }
-  Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-   Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-     DetailAction(Icons.Default.Call, "تماس", hasNumbers, Green) { act("call") }
-     DetailAction(Icons.Default.Email, "پیامک", hasNumbers, Sky) { act("sms") }
-     DetailAction(Icons.Default.Edit, "ویرایش", true, Navy, onEdit)
-     DetailAction(Icons.Default.Share, "اشتراک", true, Navy, onShare)
-    }
+  Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+   Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+    Avatar(c, 120.dp)
+    Spacer(Modifier.height(12.dp))
+    Text(c.name.ifBlank { "بدون نام" }, fontSize = 30.sp, color = Color(0xFF1F1F1F), textAlign = TextAlign.Center)
+    val sub = listOf(c.org, c.grp).filter { it.isNotBlank() }.joinToString(" • ")
+    if (sub.isNotBlank()) Text(sub, color = Color(0xFF5F6368), fontSize = 14.sp)
    }
-   Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
-    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-     Text("اطلاعات تماس", fontWeight = FontWeight.Bold, color = Navy)
+   Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    DetailAction(Icons.Default.Call, "تماس", hasNumbers) { act("call") }
+    DetailAction(Icons.Default.Email, "پیامک", hasNumbers) { act("sms") }
+    DetailAction(Icons.Default.MailOutline, "ایمیل", c.email.isNotBlank()) { emailTo(ctx, c.email) }
+    DetailAction(Icons.Default.Share, "اشتراک", true) { onShare() }
+   }
+   Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp), colors = CardDefaults.cardColors(containerColor = card)) {
+    Column(Modifier.padding(horizontal = 20.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+     Text("اطلاعات تماس", fontWeight = FontWeight.Medium, color = Color(0xFF1F1F1F), fontSize = 16.sp)
      if (!hasNumbers) {
       Text("این مخاطب شماره‌ای ندارد", color = Color.Gray)
       TextButton(onEdit) { Text("افزودن شماره") }
      }
      numbers.forEach { n ->
-      Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-       .combinedClickable(onClick = { onCall(n) }, onLongClick = { copyText(ctx, "phone", n) }),
+      Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).combinedClickable(onClick = { onCall(n) }, onLongClick = { copyText(ctx, "phone", n) }),
        verticalAlignment = Alignment.CenterVertically) {
-       Icon(Icons.Default.Phone, null, tint = Sky, modifier = Modifier.size(22.dp))
-       Spacer(Modifier.width(14.dp))
-       Column(Modifier.weight(1f)) { Text(n, color = Color(0xFF172B4D), fontSize = 16.sp); Text("موبایل • برای کپی نگه دارید", color = Color.Gray, fontSize = 11.sp) }
-       IconButton({ onSms(n) }) { Icon(Icons.Default.Email, "پیامک به $n", tint = Sky) }
-       IconButton({ onCall(n) }) { Icon(Icons.Default.Call, "تماس با $n", tint = Green) }
+       Icon(Icons.Default.Phone, null, tint = Color(0xFF444746), modifier = Modifier.size(22.dp))
+       Spacer(Modifier.width(18.dp))
+       Column(Modifier.weight(1f)) { Text(n, color = Color(0xFF1F1F1F), fontSize = 16.sp); Text("موبایل", color = Color(0xFF5F6368), fontSize = 12.sp) }
+       IconButton({ onSms(n) }) { Icon(Icons.Default.Email, "پیامک به $n", tint = Color(0xFF444746)) }
       }
      }
-     if (c.email.isNotBlank()) DetailRow(Icons.Default.Email, "ایمیل", c.email) { emailTo(ctx, c.email) }
+     if (c.email.isNotBlank()) DetailRow(Icons.Default.MailOutline, "ایمیل", c.email) { emailTo(ctx, c.email) }
     }
    }
-   if (c.org.isNotBlank() || c.grp.isNotBlank() || c.note.isNotBlank()) Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
-    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-     Text("درباره مخاطب", fontWeight = FontWeight.Bold, color = Navy)
+   if (c.org.isNotBlank() || c.grp.isNotBlank() || c.note.isNotBlank()) Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp), colors = CardDefaults.cardColors(containerColor = card)) {
+    Column(Modifier.padding(horizontal = 20.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+     Text("درباره", fontWeight = FontWeight.Medium, color = Color(0xFF1F1F1F), fontSize = 16.sp)
      if (c.org.isNotBlank()) DetailRow(Icons.Default.Person, "سازمان / شغل", c.org)
      if (c.grp.isNotBlank()) DetailRow(Icons.Default.Favorite, "دسته", c.grp)
      if (c.note.isNotBlank()) DetailRow(Icons.Default.Info, "یادداشت", c.note)
@@ -641,7 +641,7 @@ fun letterOf(c: Contact): String {
    if (c.created > 0 || c.updated > 0) Text(
     listOfNotNull(if (c.created > 0) "ایجاد: " + fmt.format(java.util.Date(c.created)) else null,
      if (c.updated > 0) "آخرین تغییر: " + fmt.format(java.util.Date(c.updated)) else null).joinToString("\n"),
-    color = Color.Gray, fontSize = 11.sp, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+    color = Color(0xFF5F6368), fontSize = 11.sp, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
    Spacer(Modifier.height(24.dp))
   }
  }
@@ -1004,7 +1004,7 @@ fun letterOf(c: Contact): String {
    placeholder = { Text("جستجو در مخاطبین فایل") }, leadingIcon = { Icon(Icons.Default.Search, null, tint = Green) },
    singleLine = true, shape = RoundedCornerShape(26.dp))
   LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-   items(visible) { i ->
+   items(visible, key = { it }) { i ->
     val c = list[i]
     Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = if (i in picked) Color(0xFFE6F4FA) else Color.White)) {
      Row(Modifier.fillMaxWidth().clickable { picked = if (i in picked) picked - i else picked + i }.padding(horizontal = 8.dp, vertical = 6.dp),

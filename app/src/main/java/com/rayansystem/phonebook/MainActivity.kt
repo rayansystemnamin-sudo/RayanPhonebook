@@ -19,6 +19,11 @@ import java.util.concurrent.TimeUnit
 class MainActivity : FragmentActivity() {
  override fun onCreate(s: Bundle?) {
   super.onCreate(s)
+  val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
+  Thread.setDefaultUncaughtExceptionHandler { t, e ->
+   try { getSharedPreferences("crash", 0).edit().putString("trace", android.util.Log.getStackTraceString(e).take(3500)).commit() } catch (_: Throwable) {}
+   prevHandler?.uncaughtException(t, e)
+  }
   val dao = Db.get(this).dao()
   FirebaseCloud.initialize(this)
   WorkManager.getInstance(this).apply {
