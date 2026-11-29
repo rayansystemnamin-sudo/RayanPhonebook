@@ -20,7 +20,25 @@ import java.util.zip.*
  @PrimaryKey(autoGenerate = true) val id: Long = 0, val name: String = "", val phones: String = "",
  val email: String = "", val org: String = "", val note: String = "", val grp: String = "",
  val fav: Boolean = false, val photo: String = "")
-val Contact.phoneList get() = phones.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+/** Converts Iranian international phone formats to the local display/storage format.
+ * Example: +98 921 479 7283 -> 09214797283. Other countries are left intact.
+ */
+fun localPhone(raw: String): String {
+ val mapped = raw.map { ch -> when (ch) {
+  in '۰'..'۹' -> '0' + (ch - '۰')
+  in '٠'..'٩' -> '0' + (ch - '٠')
+  else -> ch
+ } }.joinToString("").trim()
+ val digits = mapped.filter { it.isDigit() }
+ return when {
+  digits.startsWith("0098") && digits.length == 14 -> "0" + digits.substring(4)
+  digits.startsWith("98") && digits.length == 12 -> "0" + digits.substring(2)
+  digits.length == 10 && digits.startsWith("9") -> "0$digits"
+  digits.length == 11 && digits.startsWith("09") -> digits
+  else -> mapped
+ }
+}
+val Contact.phoneList get() = phones.split("\n").map { localPhone(it) }.map { it.trim() }.filter { it.isNotEmpty() }
 
 @Dao interface PhoneDao {
  @Query("SELECT * FROM Contact") suspend fun all(): List<Contact>
@@ -84,13 +102,33 @@ fun savePhoto(ctx: Context, b: ByteArray): String {
 
 // ---- مخاطبین گوشی ----
 fun readPhone(ctx: Context): List<Contact> {
- val m = LinkedHashMap<Long, Pair<String, MutableList<String>>>()
- ctx.contentResolver.query(ContactsContract.Contacts.CONTENT_URI, arrayOf("_id", "display_name"), null, null, null)?.use { c ->
-  while (c.moveToNext()) m[c.getLong(0)] = Pair(c.getString(1) ?: "", mutableListOf()) }
- ctx.contentResolver.query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-  arrayOf("contact_id", "data1"), null, null, null)?.use { c ->
-  while (c.moveToNext()) m[c.getLong(0)]?.second?.add(c.getString(1) ?: "") }
- return m.values.map { Contact(name = it.first, phones = it.second.distinctBy { n -> norm(n) }.joinToString("\n")) }
+ val result = LinkedHashMap<Long, Pair<String, MutableList<String>>>()
+ val projection = arrayOf(
+  ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
+  ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+  ContactsContract.CommonDataKinds.Phone.NUMBER
+ )
+ ctx.contentResolver.query(
+  ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+  projection,
+  null,
+  null,
+  ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " COLLATE LOCALIZED ASC"
+ )?.use { cursor ->
+  val idCol = cursor.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.CONTACT_ID)
+  val nameCol = cursor.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+  val numberCol = cursor.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.NUMBER)
+  while (cursor.moveToNext()) {
+   val id = cursor.getLong(idCol)
+   val name = cursor.getString(nameCol).orEmpty()
+   val number = cursor.getString(numberCol).orEmpty()
+   val item = result.getOrPut(id) { name to mutableListOf() }
+   if (number.isNotBlank()) item.second.add(localPhone(number))
+  }
+ }
+ return result.values.map { (name, numbers) ->
+  Contact(name = name, phones = numbers.distinctBy { norm(it) }.joinToString("\n"))
+ }
 }
 
 // ---- VCF ----
@@ -120,31 +158,49 @@ object VCard {
   return String(o.toByteArray(), Charsets.UTF_8)
  }
  fun parse(text: String): List<Pair<Contact, ByteArray?>> {
-  val lines = ArrayList<String>()
-  for (raw in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")) {
-   if (lines.isNotEmpty() && lines.last().endsWith("=") && lines.last().contains("QUOTED-PRINTABLE", true)) lines[lines.size - 1] = lines.last().dropLast(1) + raw
-   else if ((raw.startsWith(" ") || raw.startsWith("\t")) && lines.isNotEmpty()) lines[lines.size - 1] += raw.substring(1)
-   else lines.add(raw)
+  // RFC 6350 line unfolding (folded lines start with a space or tab).
+  val lines = mutableListOf<String>()
+  text.removePrefix("\uFEFF").replace("\r\n", "\n").replace('\r', '\n').split('\n').forEach { raw ->
+   if ((raw.startsWith(" ") || raw.startsWith("\t")) && lines.isNotEmpty()) {
+    lines[lines.lastIndex] = lines.last() + raw.drop(1)
+   } else if (lines.isNotEmpty() && lines.last().endsWith("=") && lines.last().contains("QUOTED-PRINTABLE", true)) {
+    lines[lines.lastIndex] = lines.last().dropLast(1) + raw
+   } else lines.add(raw)
   }
   val out = ArrayList<Pair<Contact, ByteArray?>>()
-  var fn = ""; var n = ""; val ph = mutableListOf<String>(); var em = ""; var org = ""; var note = ""; var grp = ""; var fav = false; var pic: ByteArray? = null
+  var fn = ""; var n = ""; val ph = mutableListOf<String>()
+  var em = ""; var org = ""; var note = ""; var grp = ""; var fav = false; var pic: ByteArray? = null
+  fun reset() { fn = ""; n = ""; ph.clear(); em = ""; org = ""; note = ""; grp = ""; fav = false; pic = null }
   for (line in lines) {
-   val i = line.indexOf(':'); if (i < 0) continue
-   val key = line.substring(0, i); var v = line.substring(i + 1)
-   if (key.contains("QUOTED-PRINTABLE", true)) v = qp(v)
-   when (key.split(';')[0].substringAfterLast('.').uppercase()) {
-    "BEGIN" -> { fn = ""; n = ""; ph.clear(); em = ""; org = ""; note = ""; grp = ""; fav = false; pic = null }
-    "FN" -> fn = u(v)
-    "N" -> n = v.split(";").let { (it.getOrElse(1) { "" } + " " + it.getOrElse(0) { "" }).trim() }
-    "TEL" -> if (v.isNotBlank()) ph.add(v.trim())
-    "EMAIL" -> if (em.isBlank()) em = v.trim()
-    "ORG" -> org = v.split(";").filter { it.isNotBlank() }.joinToString(" - ")
-    "NOTE" -> note = u(v)
-    "CATEGORIES" -> grp = u(v.split(",").first())
-    "X-FAVORITE" -> fav = v.trim() == "1"
-    "PHOTO" -> pic = try { Base64.decode(v.trim(), Base64.DEFAULT) } catch (_: Exception) { null }
-    "END" -> out.add(Pair(Contact(name = fn.ifBlank { n }, phones = ph.distinctBy { norm(it) }.joinToString("\n"),
+   val colon = line.indexOf(':')
+   if (colon <= 0) continue
+   val rawKey = line.substring(0, colon)
+   val key = rawKey.substringAfterLast('.').substringBefore(';').uppercase()
+   var value = line.substring(colon + 1)
+   if (rawKey.contains("QUOTED-PRINTABLE", true)) value = qp(value)
+   when (key) {
+    "BEGIN" -> if (value.equals("VCARD", true)) reset()
+    "FN" -> fn = u(value)
+    "N" -> {
+     val parts = value.split(';')
+     // vCard N order is Family;Given;Additional;Prefix;Suffix.
+     n = listOf(parts.getOrElse(1) { "" }, parts.getOrElse(0) { "" }, parts.getOrElse(2) { "" })
+      .map { u(it).trim() }.filter { it.isNotBlank() }.joinToString(" ")
+    }
+    "TEL" -> if (value.isNotBlank()) ph.add(localPhone(u(value).trim().removePrefix("tel:").removePrefix("TEL:")))
+    "EMAIL" -> if (em.isBlank()) em = u(value).trim()
+    "ORG" -> org = u(value).split(';').filter { it.isNotBlank() }.joinToString(" - ")
+    "NOTE" -> note = u(value)
+    "CATEGORIES" -> grp = u(value.split(',').firstOrNull().orEmpty())
+    "X-FAVORITE" -> fav = value.trim() == "1" || value.trim().equals("true", true)
+    "PHOTO" -> {
+     val encoded = value.replace(Regex("\\s"), "")
+     pic = try { Base64.decode(encoded, Base64.DEFAULT) } catch (_: Exception) { null }
+    }
+    "END" -> if (value.equals("VCARD", true)) {
+     out.add(Pair(Contact(name = fn.ifBlank { n }, phones = ph.distinctBy { norm(it) }.joinToString("\n"),
       email = em, org = org, note = note, grp = grp, fav = fav), pic))
+    }
    }
   }
   return out

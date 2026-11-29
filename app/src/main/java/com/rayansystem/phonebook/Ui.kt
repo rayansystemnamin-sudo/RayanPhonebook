@@ -14,6 +14,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
@@ -145,12 +146,24 @@ fun sms(ctx: Context, n: String) {
   if (uri != null) scope.launch {
    try {
     val list = withContext(Dispatchers.IO) {
-     val b = ctx.contentResolver.openInputStream(uri)!!.readBytes()
-     if (b.size > 1 && b[0] == 'P'.code.toByte() && b[1] == 'K'.code.toByte()) Xlsx.read(b)
-     else VCard.parse(String(b, Charsets.UTF_8)).map { (c, p) -> if (p != null) c.copy(photo = savePhoto(ctx, p)) else c }
+     val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+      ?: throw IllegalStateException("فایل قابل خواندن نیست")
+     val isXlsx = bytes.size >= 2 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()
+     if (isXlsx) Xlsx.read(bytes) else {
+      val text = when {
+       bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte() -> String(bytes, Charsets.UTF_16LE)
+       bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte() -> String(bytes, Charsets.UTF_16BE)
+       else -> String(bytes, Charsets.UTF_8)
+      }
+      val parsed = VCard.parse(text)
+      if (parsed.isEmpty()) throw IllegalArgumentException("فایل VCF معتبر نیست یا مخاطبی ندارد")
+      parsed.map { (c, photo) -> if (photo != null) c.copy(photo = savePhoto(ctx, photo)) else c }
+     }
     }
     doImport(list)
-   } catch (_: Exception) { toast("خطا در خواندن فایل") }
+   } catch (e: Exception) {
+    toast(e.message?.takeIf { it.isNotBlank() } ?: "خواندن فایل ناموفق بود؛ فایل باید VCF یا Excel باشد")
+   }
   } }
  val saveVcf = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/x-vcard")) { uri ->
   if (uri != null) scope.launch(Dispatchers.IO) {
@@ -161,8 +174,16 @@ fun sms(ctx: Context, n: String) {
   if (uri != null) scope.launch(Dispatchers.IO) { ctx.contentResolver.openOutputStream(uri)?.use { Xlsx.write(all, it) } }
   }
  val perm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-  if (ok) scope.launch { doImport(withContext(Dispatchers.IO) { readPhone(ctx) }) }
-  else toast("دسترسی به مخاطبین داده نشد")
+  if (ok) scope.launch {
+   try {
+    val incoming = withContext(Dispatchers.IO) { readPhone(ctx) }
+    if (incoming.isEmpty()) toast("مخاطبی دارای شماره تلفن در گوشی پیدا نشد") else doImport(incoming)
+   } catch (e: SecurityException) {
+    toast("دسترسی مخاطبین از تنظیمات گوشی مجاز نیست؛ مجوز مخاطبین را فعال کنید")
+   } catch (e: Exception) {
+    toast("خواندن مخاطبین گوشی ناموفق بود: ${e.message ?: "خطای ناشناخته"}")
+   }
+  } else toast("دسترسی به مخاطبین داده نشد")
  }
  val permPush = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
   val l = pushList; pushList = null
@@ -291,9 +312,15 @@ fun sms(ctx: Context, n: String) {
        DropdownMenuItem({ Text("آخرین مخاطبین اضافه‌شده") }, { sortMenu = false; sortMode = "new" })
       }
      }
-     OutlinedTextField(q, { q = it }, Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 5.dp),
-      placeholder = { Text("جستجوی نام، شماره، ایمیل، سازمان یا یادداشت") },
-      leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true)
+     OutlinedTextField(q, { q = it }, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+      placeholder = { Text("جستجوی نام، شماره، ایمیل یا سازمان") },
+      leadingIcon = { Icon(Icons.Default.Search, null, tint = Green) },
+      trailingIcon = { if (q.isNotEmpty()) IconButton({ q = "" }) { Icon(Icons.Default.Close, "پاک کردن جستجو") } },
+      singleLine = true, shape = RoundedCornerShape(26.dp),
+      colors = OutlinedTextFieldDefaults.colors(
+       focusedBorderColor = Green, unfocusedBorderColor = Color(0xFFE1E6ED),
+       focusedContainerColor = Color.White, unfocusedContainerColor = Color.White
+      ))
      LazyRow(Modifier.padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
       item { FilterChip(filter == "all", { filter = "all" }, { Text("همه (${all.size})") }) }
       item { FilterChip(filter == "fav", { filter = "fav" }, { Text("علاقه‌مندی‌ها (${all.count { it.fav }})") }) }
@@ -312,7 +339,7 @@ fun sms(ctx: Context, n: String) {
        fun toggle() { sel = if (c.id in sel) sel - c.id else sel + c.id }
        Card(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = if (c.id in sel) Color(0xFFE6F4FA) else Color.White),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)) {
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)) {
         Row(Modifier.fillMaxWidth()
          .combinedClickable(onClick = { if (sel.isNotEmpty()) toggle() else { detailContact = c; screen = "detail" } }, onLongClick = { toggle() })
          .padding(horizontal = 12.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -329,6 +356,11 @@ fun sms(ctx: Context, n: String) {
            Text(listOf(c.grp, c.org).filter { it.isNotBlank() }.joinToString(" • "), color = Navy, fontSize = 11.sp)
          }
          if (c.fav) Icon(Icons.Default.Star, null, tint = Color(0xFFFFB300))
+         if (c.phoneList.isNotEmpty() && c.id !in sel) {
+          IconButton(onClick = { dial(ctx, c.phoneList.first()) }) {
+           Icon(Icons.Default.Call, "تماس با ${c.name}", tint = Green)
+          }
+         }
         }
        }
       }
@@ -467,7 +499,7 @@ fun sms(ctx: Context, n: String) {
 
 @Composable fun EditScreen(c: Contact?, groups: List<String>, onBack: () -> Unit, onDelete: (() -> Unit)?, onSave: (Contact) -> Unit) {
  val ctx = LocalContext.current
- var name by remember { mutableStateOf(c?.name ?: "") }; var phones by remember { mutableStateOf(c?.phones ?: "") }
+ var name by remember { mutableStateOf(c?.name ?: "") }; var phones by remember { mutableStateOf(c?.phoneList?.joinToString("\n") ?: "") }
  var email by remember { mutableStateOf(c?.email ?: "") }; var org by remember { mutableStateOf(c?.org ?: "") }
  var note by remember { mutableStateOf(c?.note ?: "") }; var grp by remember { mutableStateOf(c?.grp ?: "") }
  var fav by remember { mutableStateOf(c?.fav ?: false) }; var photo by remember { mutableStateOf(c?.photo ?: "") }
@@ -478,7 +510,7 @@ fun sms(ctx: Context, n: String) {
    IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = Color.White) }
    Text(if (c == null) "مخاطب جدید" else "ویرایش مخاطب", color = Color.White, modifier = Modifier.weight(1f))
    if (onDelete != null) IconButton(onDelete) { Icon(Icons.Default.Delete, null, tint = Color.White) }
-   IconButton({ onSave(Contact(c?.id ?: 0, name.trim(), phones.trim(), email.trim(), org.trim(), note.trim(), grp.trim(), fav, photo)) }) { Icon(Icons.Default.Check, "ذخیره", tint = Color.White) }
+   IconButton({ onSave(Contact(c?.id ?: 0, name.trim(), phones.split("\n").map { localPhone(it.trim()) }.filter { it.isNotBlank() }.distinctBy { norm(it) }.joinToString("\n"), email.trim(), org.trim(), note.trim(), grp.trim(), fav, photo)) }) { Icon(Icons.Default.Check, "ذخیره", tint = Color.White) }
   }
   Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
@@ -486,7 +518,7 @@ fun sms(ctx: Context, n: String) {
    Text("برای انتخاب عکس روی تصویر بزنید", Modifier.fillMaxWidth(), textAlign = TextAlign.Center, color = Color.Gray, fontSize = 12.sp)
    OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("نام") }, singleLine = true)
    OutlinedTextField(phones, { phones = it }, Modifier.fillMaxWidth(), label = { Text("شماره‌ها (هر شماره در یک خط)") }, minLines = 2)
-   phones.split("\n").map { it.trim() }.filter { it.isNotEmpty() }.forEach { p ->
+   phones.split("\n").map { localPhone(it.trim()) }.filter { it.isNotEmpty() }.forEach { p ->
     Row(verticalAlignment = Alignment.CenterVertically) {
      Text(p, Modifier.weight(1f))
      IconButton({ dial(ctx, p) }) { Icon(Icons.Default.Call, "تماس", tint = Green) }
