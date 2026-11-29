@@ -94,6 +94,8 @@ fun sms(ctx: Context, n: String) {
    .getStringSet("groups", emptySet())?.toSet() ?: emptySet()
  }
  var customGroups by remember { mutableStateOf(storedGroups.toList().sorted()) }
+ val groups: List<String> = (customGroups + all.map { it.grp })
+  .filter { it.isNotBlank() }.distinct().sorted()
  fun persistGroups(values: List<String>) {
   customGroups = values.distinct().filter { it.isNotBlank() }.sorted()
   ctx.getSharedPreferences("phonebook_groups", Context.MODE_PRIVATE).edit()
@@ -432,7 +434,7 @@ fun sms(ctx: Context, n: String) {
       Text("تماس", color = if (hasNumbers) Navy else Color.Gray)
      }
      Column(horizontalAlignment = Alignment.CenterHorizontally) {
-      IconButton(enabled = hasNumbers, onClick = { if (c.phoneList.size == 1) onSms(c.phoneList.first()) else chooseNumber = true }) { Icon(Icons.Default.Message, null, tint = if (hasNumbers) Sky else Color.LightGray, modifier = Modifier.size(28.dp)) }
+      IconButton(enabled = hasNumbers, onClick = { if (c.phoneList.size == 1) onSms(c.phoneList.first()) else chooseNumber = true }) { Text("✉", color = if (hasNumbers) Sky else Color.LightGray, fontSize = 28.sp) }
       Text("پیامک", color = if (hasNumbers) Navy else Color.Gray)
      }
      Column(horizontalAlignment = Alignment.CenterHorizontally) {
