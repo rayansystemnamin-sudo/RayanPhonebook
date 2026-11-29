@@ -12,6 +12,8 @@ import android.provider.ContactsContract
 import android.util.Base64
 import android.util.Xml
 import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import org.xmlpull.v1.XmlPullParser
 import java.io.*
 import java.util.zip.*
@@ -19,7 +21,8 @@ import java.util.zip.*
 @Entity data class Contact(
  @PrimaryKey(autoGenerate = true) val id: Long = 0, val name: String = "", val phones: String = "",
  val email: String = "", val org: String = "", val note: String = "", val grp: String = "",
- val fav: Boolean = false, val photo: String = "")
+ val fav: Boolean = false, val photo: String = "", val created: Long = 0, val updated: Long = 0)
+fun stamp() = System.currentTimeMillis()
 /** Converts Iranian international phone formats to the local display/storage format.
  * Example: +98 921 479 7283 -> 09214797283. Other countries are left intact.
  */
@@ -33,6 +36,7 @@ fun localPhone(raw: String): String {
  return when {
   digits.startsWith("0098") && digits.length == 14 -> "0" + digits.substring(4)
   digits.startsWith("98") && digits.length == 12 -> "0" + digits.substring(2)
+  digits.startsWith("980") && digits.length == 13 -> "0" + digits.substring(3)
   digits.length == 10 && digits.startsWith("9") -> "0$digits"
   digits.length == 11 && digits.startsWith("09") -> digits
   else -> mapped
@@ -48,13 +52,19 @@ val Contact.phoneList get() = phones.split("\n").map { localPhone(it) }.map { it
  @Update suspend fun updateAll(l: List<Contact>)
  @Delete suspend fun deleteAll(l: List<Contact>)
 }
-@Database(entities = [Contact::class], version = 1, exportSchema = false)
+val MIGRATION_1_2 = object : Migration(1, 2) {
+ override fun migrate(db: SupportSQLiteDatabase) {
+  db.execSQL("ALTER TABLE Contact ADD COLUMN created INTEGER NOT NULL DEFAULT 0")
+  db.execSQL("ALTER TABLE Contact ADD COLUMN updated INTEGER NOT NULL DEFAULT 0")
+ }
+}
+@Database(entities = [Contact::class], version = 2, exportSchema = false)
 abstract class Db : RoomDatabase() {
  abstract fun dao(): PhoneDao
  companion object {
   @Volatile private var inst: Db? = null
   fun get(c: Context): Db = inst ?: synchronized(this) {
-   inst ?: Room.databaseBuilder(c.applicationContext, Db::class.java, "phonebook.db").build().also { inst = it } }
+   inst ?: Room.databaseBuilder(c.applicationContext, Db::class.java, "phonebook.db").addMigrations(MIGRATION_1_2).build().also { inst = it } }
  }
 }
 
@@ -70,12 +80,31 @@ fun clusters(l: List<Contact>): List<List<Int>> {
   val j = seen[n]; if (j == null) seen[n] = i else p[f(i)] = f(j) } }
  return l.indices.groupBy { f(it) }.values.filter { it.size > 1 }
 }
-fun mergeInto(a: Contact, b: Contact) = a.copy(
- name = a.name.ifBlank { b.name },
- phones = (a.phoneList + b.phoneList).distinctBy { norm(it) }.joinToString("\n"),
- email = a.email.ifBlank { b.email }, org = a.org.ifBlank { b.org }, grp = a.grp.ifBlank { b.grp },
- note = if (b.note.isBlank() || a.note.contains(b.note)) a.note else (a.note + "\n" + b.note).trim(),
- fav = a.fav || b.fav, photo = a.photo.ifBlank { b.photo })
+fun infoScore(c: Contact) = listOf(c.name, c.email, c.org, c.note, c.grp, c.photo).count { it.isNotBlank() } + c.phoneList.size
+fun mergeInto(a: Contact, b: Contact): Contact {
+ var note = a.note
+ if (b.note.isNotBlank() && !note.contains(b.note)) note = (note + "\n" + b.note).trim()
+ // نام یا ایمیل متفاوت هیچ‌وقت دور ریخته نمی‌شود؛ در یادداشت نگه‌داری می‌شود.
+ val diffName = a.name.isNotBlank() && b.name.isNotBlank() && !a.name.trim().equals(b.name.trim(), true)
+ if (diffName) { val t = "نام دیگر: ${b.name.trim()}"; if (!note.contains(t)) note = (note + "\n" + t).trim() }
+ val diffMail = a.email.isNotBlank() && b.email.isNotBlank() && !a.email.trim().equals(b.email.trim(), true)
+ if (diffMail) { val t = "ایمیل دیگر: ${b.email.trim()}"; if (!note.contains(t)) note = (note + "\n" + t).trim() }
+ return a.copy(
+  name = a.name.ifBlank { b.name },
+  phones = (a.phoneList + b.phoneList).distinctBy { norm(it) }.joinToString("\n"),
+  email = a.email.ifBlank { b.email }, org = a.org.ifBlank { b.org }, grp = a.grp.ifBlank { b.grp },
+  note = note, fav = a.fav || b.fav, photo = a.photo.ifBlank { b.photo },
+  created = listOf(a.created, b.created).filter { it > 0 }.minOrNull() ?: 0, updated = stamp())
+}
+fun dupGroups(l: List<Contact>): List<List<Contact>> = clusters(l).map { g -> g.map { l[it] } }
+/** ادغام دستی چند مخاطب در یکی؛ مخاطب کامل‌تر پایه می‌شود. */
+suspend fun mergeSelected(dao: PhoneDao, list: List<Contact>): Contact? {
+ if (list.size < 2) return null
+ val sorted = list.sortedByDescending { infoScore(it) }
+ val merged = sorted.drop(1).fold(sorted[0]) { a, b -> mergeInto(a, b) }
+ dao.update(merged); dao.deleteAll(sorted.drop(1).filter { it.id != 0L && it.id != merged.id })
+ return merged
+}
 suspend fun mergeAll(dao: PhoneDao, all: List<Contact>) {
  val cl = clusters(all); val used = cl.flatten().toSet()
  val ins = all.filterIndexed { i, c -> i !in used && c.id == 0L }.toMutableList()
@@ -194,7 +223,8 @@ object VCard {
     "CATEGORIES" -> grp = u(value.split(',').firstOrNull().orEmpty())
     "X-FAVORITE" -> fav = value.trim() == "1" || value.trim().equals("true", true)
     "PHOTO" -> {
-     val encoded = value.replace(Regex("\\s"), "")
+     val raw = if (value.startsWith("data:", true)) value.substringAfter(',') else value
+     val encoded = raw.replace(Regex("\\s"), "")
      pic = try { Base64.decode(encoded, Base64.DEFAULT) } catch (_: Exception) { null }
     }
     "END" -> if (value.equals("VCARD", true)) {
@@ -286,6 +316,37 @@ fun writePhone(ctx: Context, list: List<Contact>): Int {
   try { ctx.contentResolver.applyBatch(ContactsContract.AUTHORITY, ops); done += chunk.size } catch (_: Exception) {}
  }
  return done
+}
+
+// ---- سطل زباله (نگهداری ۳۰ روزه) ----
+data class TrashItem(val file: File, val contact: Contact, val deletedAt: Long)
+object Trash {
+ private const val DAYS = 30L
+ private fun dir(ctx: Context) = File(ctx.filesDir, "trash").apply { mkdirs() }
+ fun add(ctx: Context, list: List<Contact>) {
+  val t = System.currentTimeMillis()
+  list.forEach { c -> try { File(dir(ctx), "t-$t-${c.id}.vcf").writeText(VCard.export(listOf(c))) } catch (_: Exception) {} }
+ }
+ fun items(ctx: Context): List<TrashItem> {
+  val limit = System.currentTimeMillis() - DAYS * 24L * 3600L * 1000L
+  val out = ArrayList<TrashItem>()
+  (dir(ctx).listFiles() ?: emptyArray<File>()).forEach { f ->
+   val t = f.name.removePrefix("t-").substringBefore("-").toLongOrNull() ?: return@forEach
+   if (t < limit) { f.delete(); return@forEach }
+   val c = try { VCard.parse(f.readText()).firstOrNull()?.first } catch (_: Exception) { null } ?: return@forEach
+   out.add(TrashItem(f, c, t))
+  }
+  return out.sortedByDescending { it.deletedAt }
+ }
+ fun restore(ctx: Context, item: TrashItem): Contact? = try {
+  val (c, pic) = VCard.parse(item.file.readText()).first()
+  val photo = if (pic != null) savePhoto(ctx, pic) else ""
+  item.file.delete()
+  c.copy(photo = photo, created = stamp(), updated = stamp())
+ } catch (_: Exception) { null }
+ fun discard(ctx: Context, list: List<Contact>) {
+  (dir(ctx).listFiles() ?: emptyArray<File>()).filter { f -> list.any { c -> f.name.endsWith("-${c.id}.vcf") } }.forEach { it.delete() }
+ }
 }
 
 // ---- پشتیبان‌گیری ----

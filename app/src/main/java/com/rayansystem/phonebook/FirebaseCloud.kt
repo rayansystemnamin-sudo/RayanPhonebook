@@ -98,7 +98,7 @@ object FirebaseCloud {
                         val parsed = remoteContact?.first
                         if (parsed != null) {
                             val photoPath = remoteContact?.second?.let { savePhoto(context, it) } ?: contact.photo.ifBlank { parsed.photo }
-                            dao.update(parsed.copy(id = contact.id, photo = photoPath))
+                            dao.update(parsed.copy(id = contact.id, photo = photoPath, created = contact.created, updated = stamp()))
                         }
                         prefs.edit().putString("h_$key", remoteHash).apply()
                         downloaded++
@@ -113,7 +113,7 @@ object FirebaseCloud {
                         val parsed = remoteContact?.first
                         if (parsed != null) {
                             val photoPath = remoteContact?.second?.let { savePhoto(context, it) } ?: contact.photo.ifBlank { parsed.photo }
-                            dao.update(parsed.copy(id = contact.id, photo = photoPath))
+                            dao.update(parsed.copy(id = contact.id, photo = photoPath, created = contact.created, updated = stamp()))
                         }
                         prefs.edit().putString("h_$key", remoteHash).apply()
                         downloaded++
@@ -127,7 +127,7 @@ object FirebaseCloud {
             val parsed = VCard.parse(card)
             val contacts = parsed.map { (c, photo) -> if (photo != null) c.copy(photo = savePhoto(context, photo)) else c }
             if (contacts.isNotEmpty()) {
-                dao.insertAll(contacts)
+                dao.insertAll(contacts.map { it.copy(created = stamp(), updated = stamp()) })
                 prefs.edit().putString("h_$key", contentHash(card)).apply()
                 downloaded += contacts.size
             }

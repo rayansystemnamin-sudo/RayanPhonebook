@@ -15,6 +15,17 @@ Android app built with Kotlin, Jetpack Compose, Room, WorkManager and optional F
 - GitHub Actions workflow for debug APK; optional signed release APK when a persistent signing key is configured.
 - Android version code increases with each GitHub Actions run.
 
+## New in this version
+
+- Modern contact page (Google Contacts style): header with photo/name/organisation, quick actions (Call, SMS, Edit, Share), per-number call/SMS buttons, long-press to copy, email action, details card, created/last-modified times. Delete and Favorite are in the More menu.
+- Import preview for VCF/Excel/phone/backup: shows the contact count before confirming, with Select all, Deselect all, only-with-number, only-with-name, per-category selection and search.
+- Duplicate manager: per group **Merge** (keeps photo, names, all numbers and other info) or **Delete duplicates** (keeps the most complete one). Manual merge of any selected contacts.
+- Trash bin: deleted contacts are kept 30 days and can be restored or deleted permanently.
+- Rename categories; sort by name, created date or last change; A-Z section headers.
+- Real VCF sharing (WhatsApp, Telegram, email…) for one contact or the selection, plus save-as-VCF.
+- Phone numbers: `+98 921 479 7283`, `0098…`, `98…`, `+98 0921…` and Persian/Arabic digits all become `09214797283`.
+- VCF import also reads `PHOTO;VALUE=uri:data:` photos. Database upgraded to v2 (adds created/updated columns, existing data is kept).
+
 ## Firebase setup (required for accounts and cloud sync)
 
 Firebase cannot be activated until the app owner creates and configures a Firebase project:

@@ -31,6 +31,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.*
 import kotlinx.coroutines.*
 import java.io.File
+import android.content.ClipData
+import android.content.ClipboardManager
+import androidx.core.content.FileProvider
+import androidx.compose.ui.graphics.vector.ImageVector
 
 val Green = Color(0xFF2A9A4E); val Lime = Color(0xFF7CB342); val Sky = Color(0xFF1AB5EA); val Navy = Color(0xFF1B3F6E)
 const val XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -43,6 +47,30 @@ fun sms(ctx: Context, n: String) {
   if (pkg.isNotEmpty() && installed(ctx, pkg)) ctx.startActivity(i.setPackage(pkg))
   else ctx.startActivity(Intent.createChooser(i, "ارسال پیام"))
  } catch (_: Exception) {}
+}
+
+fun copyText(ctx: Context, label: String, text: String) {
+ try {
+  (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText(label, text))
+  Toast.makeText(ctx, "کپی شد", Toast.LENGTH_SHORT).show()
+ } catch (_: Exception) {}
+}
+fun emailTo(ctx: Context, a: String) = try { ctx.startActivity(Intent(Intent.ACTION_SENDTO, Uri.fromParts("mailto", a, null))) } catch (_: Exception) {}
+/** اشتراک‌گذاری واقعی فایل VCF (واتساپ، تلگرام، ایمیل و...). */
+fun shareVcf(ctx: Context, list: List<Contact>) {
+ if (list.isEmpty()) { Toast.makeText(ctx, "مخاطبی انتخاب نشده است", Toast.LENGTH_SHORT).show(); return }
+ try {
+  val dir = File(ctx.cacheDir, "share").apply { mkdirs() }
+  val f = File(dir, if (list.size == 1) "contact.vcf" else "contacts.vcf")
+  f.writeBytes(VCard.export(list).toByteArray(Charsets.UTF_8))
+  val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
+  val i = Intent(Intent.ACTION_SEND).setType("text/x-vcard").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+  ctx.startActivity(Intent.createChooser(i, "اشتراک‌گذاری مخاطب").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+ } catch (_: Exception) { Toast.makeText(ctx, "اشتراک‌گذاری ناموفق بود", Toast.LENGTH_LONG).show() }
+}
+fun letterOf(c: Contact): String {
+ val ch = c.name.trim().firstOrNull() ?: return "#"
+ return if (ch.isLetter()) ch.uppercaseChar().toString() else "#"
 }
 
 @Composable fun Bar(content: @Composable RowScope.() -> Unit) = Row(
@@ -90,6 +118,10 @@ fun sms(ctx: Context, n: String) {
  var manageGroupsDialog by remember { mutableStateOf(false) }
  var sortMenu by remember { mutableStateOf(false) }
  var sortMode by remember { mutableStateOf("name") }
+ var importPreview by remember { mutableStateOf<List<Contact>?>(null) }
+ var trashItems by remember { mutableStateOf(listOf<TrashItem>()) }
+ var renameFrom by remember { mutableStateOf<String?>(null) }
+ var renameText by remember { mutableStateOf("") }
  val storedGroups = remember {
   ctx.getSharedPreferences("phonebook_groups", Context.MODE_PRIVATE)
    .getStringSet("groups", emptySet())?.toSet() ?: emptySet()
@@ -112,29 +144,52 @@ fun sms(ctx: Context, n: String) {
   if (screen != "list") screen = "list" else sel = emptySet()
  }
 
- fun doImport(incoming: List<Contact>) { scope.launch {
-  if (incoming.isEmpty()) { toast("مخاطبی پیدا نشد"); return@launch }
-  if (clusters(all + incoming).isEmpty()) { dao.insertAll(incoming); reload(); toast("${incoming.size} مخاطب وارد شد") }
-  else pending = incoming
+ fun proceedImport(incoming: List<Contact>) { scope.launch {
+  if (incoming.isEmpty()) { toast("مخاطبی انتخاب نشده است"); return@launch }
+  val t = stamp()
+  val stamped = incoming.map { it.copy(created = t, updated = t) }
+  if (clusters(all + stamped).isEmpty()) { dao.insertAll(stamped); reload(); toast("${stamped.size} مخاطب وارد شد") }
+  else pending = stamped
  } }
+ fun doImport(incoming: List<Contact>) {
+  if (incoming.isEmpty()) { toast("مخاطبی پیدا نشد"); return }
+  importPreview = incoming; screen = "import"
+ }
  fun applyBulk(f: (Contact) -> Contact) { scope.launch {
   val targets = all.filter { it.id in sel }
-  if (targets.isNotEmpty()) dao.updateAll(targets.map(f))
+  if (targets.isNotEmpty()) dao.updateAll(targets.map(f).map { it.copy(updated = stamp()) })
   sel = emptySet(); reload()
  } }
- fun deleteContacts(l: List<Contact>) { scope.launch {
+ fun loadTrash() { scope.launch { trashItems = withContext(Dispatchers.IO) { Trash.items(ctx) } } }
+ fun deleteContacts(l: List<Contact>, quiet: Boolean = false) { scope.launch {
   if (l.isEmpty()) return@launch
-  withContext(Dispatchers.IO) { runBackup(ctx, all) }
+  withContext(Dispatchers.IO) { if (l.size >= 5) runBackup(ctx, all); Trash.add(ctx, l) }
   FirebaseCloud.markDeleted(ctx, l)
   dao.deleteAll(l); lastDeleted = l; sel = emptySet(); reload()
-  val r = snack.showSnackbar("${l.size} مخاطب حذف شد", "برگرداندن", duration = SnackbarDuration.Long)
+  if (quiet) { toast("${l.size} مخاطب به سطل زباله رفت"); return@launch }
+  val r = snack.showSnackbar("${l.size} مخاطب به سطل زباله رفت", "برگرداندن", duration = SnackbarDuration.Long)
   if (r == SnackbarResult.ActionPerformed) {
    FirebaseCloud.clearDeleted(ctx, l)
+   withContext(Dispatchers.IO) { Trash.discard(ctx, l) }
    dao.insertAll(l); lastDeleted = emptyList(); reload()
   }
  } }
  fun undoLast() { scope.launch {
-  if (lastDeleted.isNotEmpty()) { FirebaseCloud.clearDeleted(ctx, lastDeleted); dao.insertAll(lastDeleted); lastDeleted = emptyList(); reload(); toast("بازگردانده شد") }
+  if (lastDeleted.isNotEmpty()) {
+   FirebaseCloud.clearDeleted(ctx, lastDeleted); withContext(Dispatchers.IO) { Trash.discard(ctx, lastDeleted) }
+   dao.insertAll(lastDeleted); lastDeleted = emptyList(); reload(); toast("بازگردانده شد")
+  }
+ } }
+ fun mergeThese(list: List<Contact>) { scope.launch {
+  if (list.size < 2) return@launch
+  val others = list.sortedByDescending { infoScore(it) }.drop(1)
+  withContext(Dispatchers.IO) { runBackup(ctx, all); Trash.add(ctx, others) }
+  val merged = mergeSelected(dao, list)
+  if (merged != null) {
+   FirebaseCloud.markDeleted(ctx, others.filter { it.id != merged.id })
+   FirebaseCloud.clearDeleted(ctx, listOf(merged))
+  }
+  sel = emptySet(); reload(); toast("${list.size} مخاطب در یک مخاطب ادغام شد")
  } }
  fun chooseContacts(predicate: (Contact) -> Boolean, label: String) {
   val ids = all.filter(predicate).map { it.id }.toSet()
@@ -199,8 +254,27 @@ fun sms(ctx: Context, n: String) {
   }
   "support" -> SupportScreen({ screen = "list" })
   "account" -> AccountScreen(dao, { screen = "list" })
+  "import" -> importPreview?.let { inc -> ImportPreviewScreen(inc,
+   onCancel = { importPreview = null; screen = "list" },
+   onConfirm = { chosen -> importPreview = null; screen = "list"; proceedImport(chosen) }) }
+  "dups" -> DuplicatesScreen(dupGroups(all), onBack = { screen = "list" },
+   onMerge = { g -> mergeThese(g) },
+   onKeepOne = { _, extras -> deleteContacts(extras, quiet = true) },
+   onMergeAll = { val n = clusters(all).size; if (n > 0) mergeN = n })
+  "trash" -> TrashScreen(trashItems, onBack = { screen = "list" },
+   onRestore = { items -> scope.launch {
+    val restored = withContext(Dispatchers.IO) { items.mapNotNull { Trash.restore(ctx, it) } }
+    if (restored.isNotEmpty()) { dao.insertAll(restored); FirebaseCloud.clearDeleted(ctx, restored) }
+    reload(); trashItems = withContext(Dispatchers.IO) { Trash.items(ctx) }
+    toast("${restored.size} مخاطب بازیابی شد")
+   } },
+   onDelete = { items -> scope.launch {
+    withContext(Dispatchers.IO) { items.forEach { it.file.delete() } }
+    trashItems = withContext(Dispatchers.IO) { Trash.items(ctx) }
+   } })
   "detail" -> detailContact?.let { c -> ContactDetailScreen(c,
    onBack = { screen = "list" },
+   onShare = { shareVcf(ctx, listOf(c)) },
    onCall = { n -> dial(ctx, n) },
    onSms = { n -> sms(ctx, n) },
    onEdit = { editing = c; screen = "edit" },
@@ -211,7 +285,7 @@ fun sms(ctx: Context, n: String) {
   "edit" -> EditScreen(editing, (customGroups + all.map { it.grp }).filter { it.isNotBlank() }.distinct().sorted(), { screen = "list" },
    if (editing != null) ({ deleteContacts(listOf(editing!!)); screen = "list" }) else null) { c ->
    scope.launch {
-    if (c.id == 0L) dao.insert(c) else dao.update(c)
+    if (c.id == 0L) dao.insert(c.copy(created = stamp(), updated = stamp())) else dao.update(c.copy(updated = stamp()))
     if (c.grp.isNotBlank() && c.grp !in customGroups) persistGroups(customGroups + c.grp)
     reload(); screen = "list"
    }
@@ -235,6 +309,8 @@ fun sms(ctx: Context, n: String) {
     "fav" -> filtered.sortedWith(compareByDescending<Contact> { it.fav }.thenBy { it.name.lowercase() })
     "phone" -> filtered.sortedBy { it.phoneList.firstOrNull().orEmpty() }
     "new" -> filtered.sortedByDescending { it.id }
+    "created" -> filtered.sortedWith(compareByDescending<Contact> { it.created }.thenByDescending { it.id })
+    "updated" -> filtered.sortedWith(compareByDescending<Contact> { it.updated }.thenByDescending { it.id })
     else -> filtered.sortedBy { it.name.lowercase() }
    }
    Scaffold(snackbarHost = { SnackbarHost(snack) }, floatingActionButton = {
@@ -252,9 +328,8 @@ fun sms(ctx: Context, n: String) {
       }) { Text(if (shown.isNotEmpty() && shown.all { it.id in sel }) "لغو انتخاب صفحه" else "انتخاب نمایش‌داده‌شده‌ها", color = Color.White) }
       IconButton({
        val chosen = all.filter { it.id in sel }
-       if (chosen.isNotEmpty()) { vcfToExport = chosen; saveVcf.launch("rayan-selected.vcf") }
-       else toast("مخاطبی انتخاب نشده است")
-      }) { Icon(Icons.Default.Share, "خروجی VCF انتخاب‌شده‌ها", tint = Color.White) }
+       shareVcf(ctx, chosen)
+      }) { Icon(Icons.Default.Share, "اشتراک‌گذاری VCF انتخاب‌شده‌ها", tint = Color.White) }
       IconButton({ applyBulk { it.copy(fav = true) } }) { Icon(Icons.Default.Star, "علاقه‌مندی", tint = Color.White) }
       IconButton({ confirm = true }) { Icon(Icons.Default.Delete, "حذف", tint = Color.White) }
       Box {
@@ -273,6 +348,14 @@ fun sms(ctx: Context, n: String) {
          applyBulk { c -> c.copy(phones = c.phoneList.joinToString("\n") { p -> if (p.startsWith("09") && p.length == 11) "+98" + p.substring(1) else p }) }
         })
         DropdownMenuItem({ Text("حذف از علاقه‌مندی‌ها") }, { selMenu = false; applyBulk { it.copy(fav = false) } })
+        DropdownMenuItem({ Text("ساخت فایل VCF از انتخاب‌شده‌ها") }, { selMenu = false
+         val chosen = all.filter { it.id in sel }
+         if (chosen.isNotEmpty()) { vcfToExport = chosen; saveVcf.launch("rayan-selected.vcf") } else toast("مخاطبی انتخاب نشده است")
+        })
+        DropdownMenuItem({ Text("ادغام انتخاب‌شده‌ها در یک مخاطب") }, { selMenu = false
+         val chosen = all.filter { it.id in sel }
+         if (chosen.size >= 2) mergeThese(chosen) else toast("حداقل دو مخاطب انتخاب کنید")
+        })
         DropdownMenuItem({ Text("ذخیره انتخاب‌شده‌ها در مخاطبین گوشی") }, { selMenu = false; push(all.filter { it.id in sel }) })
        }
       }
@@ -298,6 +381,8 @@ fun sms(ctx: Context, n: String) {
         if (lastDeleted.isNotEmpty()) DropdownMenuItem({ Text("برگرداندن آخرین حذف") }, { menu = false; undoLast() })
         DropdownMenuItem({ Text("حساب کاربری و همگام‌سازی ابری") }, { menu = false; screen = "account" })
         DropdownMenuItem({ Text("تنظیمات (پشتیبان، تماس ورودی، پیام)") }, { menu = false; screen = "settings" })
+        DropdownMenuItem({ Text("مدیریت تکراری‌ها (ادغام / حذف)") }, { menu = false; screen = "dups" })
+        DropdownMenuItem({ Text("سطل زباله و بازیابی") }, { menu = false; loadTrash(); screen = "trash" })
         DropdownMenuItem({ Text("ادغام مخاطبین تکراری") }, { menu = false
          val n = clusters(all).size; if (n == 0) toast("مخاطب تکراری یافت نشد") else mergeN = n
         })
@@ -310,6 +395,8 @@ fun sms(ctx: Context, n: String) {
        DropdownMenuItem({ Text("علاقه‌مندی‌ها در ابتدا") }, { sortMenu = false; sortMode = "fav" })
        DropdownMenuItem({ Text("مرتب‌سازی بر اساس شماره") }, { sortMenu = false; sortMode = "phone" })
        DropdownMenuItem({ Text("آخرین مخاطبین اضافه‌شده") }, { sortMenu = false; sortMode = "new" })
+       DropdownMenuItem({ Text("تاریخ ایجاد (جدیدترین)") }, { sortMenu = false; sortMode = "created" })
+       DropdownMenuItem({ Text("آخرین تغییر") }, { sortMenu = false; sortMode = "updated" })
       }
      }
      OutlinedTextField(q, { q = it }, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
@@ -335,7 +422,13 @@ fun sms(ctx: Context, n: String) {
       Text(if (sel.isNotEmpty()) "${sel.size} انتخاب شده" else "برای انتخاب، لمس طولانی کنید", color = Color.Gray, fontSize = 12.sp)
      }
      LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 88.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-      items(shown, key = { it.id }) { c ->
+      val groupedShown = if (sortMode == "name") shown.groupBy { letterOf(it) } else mapOf("" to shown)
+      groupedShown.forEach { (letter, part) ->
+       if (letter.isNotEmpty()) stickyHeader(key = "h_$letter") {
+        Text(letter, Modifier.fillMaxWidth().background(Color(0xFFF5F7FB)).padding(horizontal = 12.dp, vertical = 2.dp),
+         color = Green, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+       }
+      items(part, key = { it.id }) { c ->
        fun toggle() { sel = if (c.id in sel) sel - c.id else sel + c.id }
        Card(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = if (c.id in sel) Color(0xFFE6F4FA) else Color.White),
@@ -363,6 +456,7 @@ fun sms(ctx: Context, n: String) {
          }
         }
        }
+      }
       }
      }
     }
@@ -407,6 +501,7 @@ fun sms(ctx: Context, n: String) {
     if (groups.isEmpty()) Text("دسته‌ای وجود ندارد")
     groups.forEach { g -> Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
      Text("$g (${all.count { it.grp == g }})", Modifier.weight(1f))
+     TextButton({ renameFrom = g; renameText = g }) { Text("تغییر نام") }
      TextButton({
       scope.launch {
        val assigned = all.filter { it.grp == g }
@@ -418,6 +513,18 @@ fun sms(ctx: Context, n: String) {
    }
   }, confirmButton = { TextButton({ manageGroupsDialog = false }) { Text("بستن") } },
   dismissButton = { TextButton({ manageGroupsDialog = false; groupText = ""; groupDialog = true }) { Text("دسته جدید") } })
+ renameFrom?.let { old -> AlertDialog({ renameFrom = null }, title = { Text("تغییر نام دسته") },
+  text = { OutlinedTextField(renameText, { renameText = it }, singleLine = true, label = { Text("نام جدید") }) },
+  confirmButton = { TextButton({
+   val n = renameText.trim(); renameFrom = null
+   if (n.isNotBlank() && n != old) scope.launch {
+    val assigned = all.filter { it.grp == old }
+    if (assigned.isNotEmpty()) dao.updateAll(assigned.map { it.copy(grp = n, updated = stamp()) })
+    persistGroups(customGroups - old + n); if (filter == old) filter = n
+    reload(); toast("نام دسته تغییر کرد")
+   }
+  }) { Text("ذخیره") } },
+  dismissButton = { TextButton({ renameFrom = null }) { Text("انصراف") } }) }
  if (mergeN > 0) AlertDialog({ mergeN = 0 }, title = { Text("ادغام تکراری‌ها") },
   text = { Text("$mergeN گروه مخاطب تکراری پیدا شد. قبل از ادغام نسخه پشتیبان ساخته می‌شود.") },
   confirmButton = { TextButton({ mergeN = 0; scope.launch {
@@ -437,64 +544,115 @@ fun sms(ctx: Context, n: String) {
   } }) }
 }
 
+@Composable private fun DetailAction(icon: ImageVector, label: String, enabled: Boolean, tint: Color, onClick: () -> Unit) {
+ Column(Modifier.clip(RoundedCornerShape(14.dp)).clickable(enabled = enabled, onClick = onClick).padding(horizontal = 12.dp, vertical = 6.dp),
+  horizontalAlignment = Alignment.CenterHorizontally) {
+  Box(Modifier.size(46.dp).clip(CircleShape).background(if (enabled) tint.copy(alpha = 0.12f) else Color(0xFFEDEFF3)), Alignment.Center) {
+   Icon(icon, label, tint = if (enabled) tint else Color.LightGray)
+  }
+  Spacer(Modifier.height(4.dp))
+  Text(label, fontSize = 12.sp, color = if (enabled) Navy else Color.Gray)
+ }
+}
+
+@Composable private fun DetailRow(icon: ImageVector, title: String, value: String, onClick: (() -> Unit)? = null) {
+ Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(vertical = 6.dp),
+  verticalAlignment = Alignment.CenterVertically) {
+  Icon(icon, null, tint = Sky, modifier = Modifier.size(22.dp))
+  Spacer(Modifier.width(14.dp))
+  Column(Modifier.weight(1f)) { Text(value, color = Color(0xFF172B4D)); Text(title, color = Color.Gray, fontSize = 11.sp) }
+ }
+}
+
 @Composable fun ContactDetailScreen(c: Contact, onBack: () -> Unit, onCall: (String) -> Unit, onSms: (String) -> Unit,
- onEdit: () -> Unit, onDelete: () -> Unit, onFavorite: () -> Unit) {
+ onEdit: () -> Unit, onDelete: () -> Unit, onFavorite: () -> Unit, onShare: () -> Unit) {
+ val ctx = LocalContext.current
  var more by remember { mutableStateOf(false) }
- var chooseNumber by remember { mutableStateOf(false) }
- val hasNumbers = c.phoneList.isNotEmpty()
+ var chooseKind by remember { mutableStateOf<String?>(null) }
+ var confirmDelete by remember { mutableStateOf(false) }
+ val numbers = c.phoneList
+ val hasNumbers = numbers.isNotEmpty()
+ fun act(kind: String) {
+  if (numbers.size == 1) { if (kind == "call") onCall(numbers[0]) else onSms(numbers[0]) } else chooseKind = kind
+ }
+ val fmt = remember { java.text.SimpleDateFormat("yyyy/MM/dd  HH:mm", java.util.Locale.getDefault()) }
  Column(Modifier.fillMaxSize().background(Color(0xFFF5F7FB))) {
-  Bar {
-   IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = Color.White) }
-   Text("اطلاعات مخاطب", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-   Box { IconButton({ more = true }) { Icon(Icons.Default.MoreVert, null, tint = Color.White) }
-    DropdownMenu(more, { more = false }) {
-     DropdownMenuItem(text = { Text(if (c.fav) "حذف از علاقه‌مندی‌ها" else "افزودن به علاقه‌مندی‌ها") }, onClick = { more = false; onFavorite() })
-     DropdownMenuItem(text = { Text("ویرایش مخاطب") }, onClick = { more = false; onEdit() })
-     DropdownMenuItem(text = { Text("حذف مخاطب") }, onClick = { more = false; onDelete() })
+  Box(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Green, Navy)))) {
+   Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "بازگشت", tint = Color.White) }
+    Spacer(Modifier.weight(1f))
+    if (c.fav) Icon(Icons.Default.Star, "علاقه‌مندی", tint = Color(0xFFFFD54F))
+    Box { IconButton({ more = true }) { Icon(Icons.Default.MoreVert, "بیشتر", tint = Color.White) }
+     DropdownMenu(more, { more = false }) {
+      DropdownMenuItem(text = { Text(if (c.fav) "حذف از علاقه‌مندی‌ها" else "افزودن به علاقه‌مندی‌ها") }, onClick = { more = false; onFavorite() })
+      DropdownMenuItem(text = { Text("ویرایش مخاطب") }, onClick = { more = false; onEdit() })
+      DropdownMenuItem(text = { Text("اشتراک‌گذاری مخاطب") }, onClick = { more = false; onShare() })
+      if (hasNumbers) DropdownMenuItem(text = { Text("کپی شماره") }, onClick = { more = false; copyText(ctx, "phone", numbers.joinToString("\n")) })
+      DropdownMenuItem(text = { Text("حذف مخاطب") }, onClick = { more = false; confirmDelete = true })
+     }
     }
+   }
+   Column(Modifier.fillMaxWidth().padding(top = 50.dp, bottom = 22.dp, start = 16.dp, end = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    Avatar(c, 104.dp)
+    Spacer(Modifier.height(10.dp))
+    Text(c.name.ifBlank { "بدون نام" }, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color.White, textAlign = TextAlign.Center)
+    val sub = listOf(c.org, c.grp).filter { it.isNotBlank() }.joinToString(" • ")
+    if (sub.isNotBlank()) Text(sub, color = Color(0xDDFFFFFF), fontSize = 13.sp)
    }
   }
-  Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-   Spacer(Modifier.height(12.dp)); Avatar(c, 104.dp); Spacer(Modifier.height(12.dp))
-   Text(c.name.ifBlank { "بدون نام" }, fontSize = 23.sp, fontWeight = FontWeight.Bold, color = Navy)
-   if (c.org.isNotBlank()) Text(c.org, color = Color.Gray)
-   Spacer(Modifier.height(22.dp))
-   Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color.White)) {
-    Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-      IconButton(enabled = hasNumbers, onClick = { if (c.phoneList.size == 1) onCall(c.phoneList.first()) else chooseNumber = true }) { Icon(Icons.Default.Call, null, tint = if (hasNumbers) Green else Color.LightGray, modifier = Modifier.size(28.dp)) }
-      Text("تماس", color = if (hasNumbers) Navy else Color.Gray)
-     }
-     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-      IconButton(enabled = hasNumbers, onClick = { if (c.phoneList.size == 1) onSms(c.phoneList.first()) else chooseNumber = true }) { Text("✉", color = if (hasNumbers) Sky else Color.LightGray, fontSize = 28.sp) }
-      Text("پیامک", color = if (hasNumbers) Navy else Color.Gray)
-     }
-     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-      IconButton(onClick = onEdit) { Icon(Icons.Default.Edit, null, tint = Sky, modifier = Modifier.size(28.dp)) }
-      Text("ویرایش", color = Navy)
-     }
+  Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+   Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+     DetailAction(Icons.Default.Call, "تماس", hasNumbers, Green) { act("call") }
+     DetailAction(Icons.Default.Email, "پیامک", hasNumbers, Sky) { act("sms") }
+     DetailAction(Icons.Default.Edit, "ویرایش", true, Navy, onEdit)
+     DetailAction(Icons.Default.Share, "اشتراک", true, Navy, onShare)
     }
    }
-   Spacer(Modifier.height(14.dp))
-   Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color.White)) {
-    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-     Text("شماره تلفن", fontWeight = FontWeight.Bold, color = Navy)
-     if (c.phoneList.isEmpty()) Text("این مخاطب شماره‌ای ندارد", color = Color.Gray)
-     c.phoneList.forEach { n -> Row(verticalAlignment = Alignment.CenterVertically) {
-      Text(n, Modifier.weight(1f)); TextButton(onClick = { onCall(n) }) { Text("تماس") }; TextButton(onClick = { onSms(n) }) { Text("پیام") }
-     } }
-     if (c.email.isNotBlank()) { Divider(); Text("ایمیل: ${c.email}") }
-     if (c.org.isNotBlank()) { Divider(); Text("سازمان: ${c.org}") }
-     if (c.grp.isNotBlank()) { Divider(); Text("دسته: ${c.grp}") }
-     if (c.note.isNotBlank()) { Divider(); Text("یادداشت: ${c.note}") }
+   Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+     Text("اطلاعات تماس", fontWeight = FontWeight.Bold, color = Navy)
+     if (!hasNumbers) {
+      Text("این مخاطب شماره‌ای ندارد", color = Color.Gray)
+      TextButton(onEdit) { Text("افزودن شماره") }
+     }
+     numbers.forEach { n ->
+      Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+       .combinedClickable(onClick = { onCall(n) }, onLongClick = { copyText(ctx, "phone", n) }),
+       verticalAlignment = Alignment.CenterVertically) {
+       Icon(Icons.Default.Phone, null, tint = Sky, modifier = Modifier.size(22.dp))
+       Spacer(Modifier.width(14.dp))
+       Column(Modifier.weight(1f)) { Text(n, color = Color(0xFF172B4D), fontSize = 16.sp); Text("موبایل • برای کپی نگه دارید", color = Color.Gray, fontSize = 11.sp) }
+       IconButton({ onSms(n) }) { Icon(Icons.Default.Email, "پیامک به $n", tint = Sky) }
+       IconButton({ onCall(n) }) { Icon(Icons.Default.Call, "تماس با $n", tint = Green) }
+      }
+     }
+     if (c.email.isNotBlank()) DetailRow(Icons.Default.Email, "ایمیل", c.email) { emailTo(ctx, c.email) }
     }
    }
+   if (c.org.isNotBlank() || c.grp.isNotBlank() || c.note.isNotBlank()) Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+     Text("درباره مخاطب", fontWeight = FontWeight.Bold, color = Navy)
+     if (c.org.isNotBlank()) DetailRow(Icons.Default.Person, "سازمان / شغل", c.org)
+     if (c.grp.isNotBlank()) DetailRow(Icons.Default.Favorite, "دسته", c.grp)
+     if (c.note.isNotBlank()) DetailRow(Icons.Default.Info, "یادداشت", c.note)
+    }
+   }
+   if (c.created > 0 || c.updated > 0) Text(
+    listOfNotNull(if (c.created > 0) "ایجاد: " + fmt.format(java.util.Date(c.created)) else null,
+     if (c.updated > 0) "آخرین تغییر: " + fmt.format(java.util.Date(c.updated)) else null).joinToString("\n"),
+    color = Color.Gray, fontSize = 11.sp, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+   Spacer(Modifier.height(24.dp))
   }
  }
- if (chooseNumber) AlertDialog(onDismissRequest = { chooseNumber = false }, title = { Text("انتخاب شماره") },
-  text = { Column { c.phoneList.forEach { n -> Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-   Text(n, Modifier.weight(1f)); TextButton(onClick = { chooseNumber = false; onCall(n) }) { Text("تماس") }; TextButton(onClick = { chooseNumber = false; onSms(n) }) { Text("پیام") }
-  } } } }, confirmButton = { TextButton({ chooseNumber = false }) { Text("بستن") } })
+ chooseKind?.let { kind -> AlertDialog(onDismissRequest = { chooseKind = null },
+  title = { Text(if (kind == "call") "تماس با کدام شماره؟" else "پیامک به کدام شماره؟") },
+  text = { Column { numbers.forEach { n -> TextButton({ chooseKind = null; if (kind == "call") onCall(n) else onSms(n) }, Modifier.fillMaxWidth()) { Text(n) } } } },
+  confirmButton = { TextButton({ chooseKind = null }) { Text("بستن") } }) }
+ if (confirmDelete) AlertDialog(onDismissRequest = { confirmDelete = false }, title = { Text("حذف مخاطب؟") },
+  text = { Text("مخاطب به سطل زباله منتقل می‌شود و تا ۳۰ روز قابل بازیابی است.") },
+  confirmButton = { TextButton({ confirmDelete = false; onDelete() }) { Text("حذف") } },
+  dismissButton = { TextButton({ confirmDelete = false }) { Text("انصراف") } })
 }
 
 @Composable fun EditScreen(c: Contact?, groups: List<String>, onBack: () -> Unit, onDelete: (() -> Unit)?, onSave: (Contact) -> Unit) {
@@ -510,7 +668,7 @@ fun sms(ctx: Context, n: String) {
    IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = Color.White) }
    Text(if (c == null) "مخاطب جدید" else "ویرایش مخاطب", color = Color.White, modifier = Modifier.weight(1f))
    if (onDelete != null) IconButton(onDelete) { Icon(Icons.Default.Delete, null, tint = Color.White) }
-   IconButton({ onSave(Contact(c?.id ?: 0, name.trim(), phones.split("\n").map { localPhone(it.trim()) }.filter { it.isNotBlank() }.distinctBy { norm(it) }.joinToString("\n"), email.trim(), org.trim(), note.trim(), grp.trim(), fav, photo)) }) { Icon(Icons.Default.Check, "ذخیره", tint = Color.White) }
+   IconButton({ onSave((c ?: Contact()).copy(name = name.trim(), phones = phones.split("\n").map { localPhone(it.trim()) }.filter { it.isNotBlank() }.distinctBy { norm(it) }.joinToString("\n"), email = email.trim(), org = org.trim(), note = note.trim(), grp = grp.trim(), fav = fav, photo = photo)) }) { Icon(Icons.Default.Check, "ذخیره", tint = Color.White) }
   }
   Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
@@ -815,4 +973,127 @@ fun sms(ctx: Context, n: String) {
    }
   }) { Text("رمزگشایی و بازیابی") } },
   dismissButton = { TextButton({ showDecryptDialog = false; encryptedBytes = null }) { Text("انصراف") } })
+}
+
+
+@Composable fun ImportPreviewScreen(list: List<Contact>, onCancel: () -> Unit, onConfirm: (List<Contact>) -> Unit) {
+ var picked by remember(list) { mutableStateOf(list.indices.toSet()) }
+ var query by remember { mutableStateOf("") }
+ val groupNames = remember(list) { list.map { it.grp }.filter { it.isNotBlank() }.distinct().sorted() }
+ val visible = list.indices.filter { i -> query.isBlank() || listOf(list[i].name, list[i].phones).any { it.contains(query, true) } }
+ Column(Modifier.fillMaxSize().background(Color(0xFFF5F7FB))) {
+  Bar {
+   IconButton(onCancel) { Icon(Icons.Default.Close, "لغو", tint = Color.White) }
+   Text("وارد کردن مخاطبین", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+  }
+  Card(Modifier.fillMaxWidth().padding(10.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+   Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Text("${list.size} مخاطب در فایل پیدا شد", fontWeight = FontWeight.Bold, color = Navy)
+    Text("${picked.size} مخاطب برای وارد کردن انتخاب شده است", color = Green)
+   }
+  }
+  LazyRow(Modifier.padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+   item { AssistChip({ picked = list.indices.toSet() }, { Text("انتخاب همه") }) }
+   item { AssistChip({ picked = emptySet() }, { Text("لغو انتخاب همه") }) }
+   item { AssistChip({ picked = visible.toSet() }, { Text("فقط نمایش‌داده‌شده‌ها") }) }
+   item { AssistChip({ picked = list.indices.filter { list[it].phoneList.isNotEmpty() }.toSet() }, { Text("فقط دارای شماره") }) }
+   item { AssistChip({ picked = list.indices.filter { list[it].name.isNotBlank() }.toSet() }, { Text("فقط دارای نام") }) }
+   items(groupNames) { g -> AssistChip({ picked = list.indices.filter { list[it].grp == g }.toSet() }, { Text("دسته $g") }) }
+  }
+  OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+   placeholder = { Text("جستجو در مخاطبین فایل") }, leadingIcon = { Icon(Icons.Default.Search, null, tint = Green) },
+   singleLine = true, shape = RoundedCornerShape(26.dp))
+  LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+   items(visible) { i ->
+    val c = list[i]
+    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = if (i in picked) Color(0xFFE6F4FA) else Color.White)) {
+     Row(Modifier.fillMaxWidth().clickable { picked = if (i in picked) picked - i else picked + i }.padding(horizontal = 8.dp, vertical = 6.dp),
+      verticalAlignment = Alignment.CenterVertically) {
+      Checkbox(i in picked, { picked = if (it) picked + i else picked - i })
+      Avatar(c, 40.dp); Spacer(Modifier.width(10.dp))
+      Column(Modifier.weight(1f)) {
+       Text(c.name.ifBlank { "بدون نام" }, fontWeight = FontWeight.SemiBold, color = Color(0xFF172B4D))
+       Text(c.phoneList.firstOrNull() ?: "بدون شماره", color = Color(0xFF65758B), fontSize = 12.sp)
+      }
+     }
+    }
+   }
+  }
+  Row(Modifier.fillMaxWidth().padding(10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+   OutlinedButton(onCancel, Modifier.weight(1f)) { Text("انصراف") }
+   Button({ onConfirm(picked.sorted().map { list[it] }) }, Modifier.weight(2f), enabled = picked.isNotEmpty(),
+    colors = ButtonDefaults.buttonColors(containerColor = Green)) { Text("وارد کردن ${picked.size} مخاطب") }
+  }
+ }
+}
+
+@Composable fun DuplicatesScreen(groups: List<List<Contact>>, onBack: () -> Unit, onMerge: (List<Contact>) -> Unit,
+ onKeepOne: (Contact, List<Contact>) -> Unit, onMergeAll: () -> Unit) {
+ Column(Modifier.fillMaxSize().background(Color(0xFFF5F7FB))) {
+  Bar {
+   IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "بازگشت", tint = Color.White) }
+   Text("مخاطبین تکراری (${groups.size} گروه)", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+   if (groups.isNotEmpty()) TextButton(onMergeAll) { Text("ادغام همه", color = Color.White) }
+  }
+  if (groups.isEmpty()) Box(Modifier.fillMaxSize(), Alignment.Center) { Text("مخاطب تکراری وجود ندارد", color = Color.Gray) }
+  else LazyColumn(contentPadding = PaddingValues(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+   item { Text("«ادغام» نام، عکس، شماره‌ها و سایر اطلاعات همه را در یک مخاطب نگه می‌دارد. «حذف تکراری‌ها» فقط کامل‌ترین مخاطب را نگه می‌دارد و بقیه به سطل زباله می‌روند.", color = Color.Gray, fontSize = 12.sp) }
+   items(groups) { g ->
+    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      g.forEach { c ->
+       Row(verticalAlignment = Alignment.CenterVertically) {
+        Avatar(c, 40.dp); Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+         Text(c.name.ifBlank { "بدون نام" }, fontWeight = FontWeight.SemiBold, color = Color(0xFF172B4D))
+         Text(c.phoneList.joinToString("  ،  ").ifBlank { "بدون شماره" }, color = Color(0xFF65758B), fontSize = 12.sp)
+        }
+       }
+      }
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+       Button({ onMerge(g) }, Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Green)) { Text("ادغام") }
+       OutlinedButton({ val keep = g.maxByOrNull { infoScore(it) } ?: g[0]; onKeepOne(keep, g.filter { it.id != keep.id }) }, Modifier.weight(1f)) { Text("حذف تکراری‌ها") }
+      }
+     }
+    }
+   }
+  }
+ }
+}
+
+@Composable fun TrashScreen(list: List<TrashItem>, onBack: () -> Unit, onRestore: (List<TrashItem>) -> Unit, onDelete: (List<TrashItem>) -> Unit) {
+ var confirmEmpty by remember { mutableStateOf(false) }
+ val fmt = remember { java.text.SimpleDateFormat("yyyy/MM/dd HH:mm", java.util.Locale.getDefault()) }
+ Column(Modifier.fillMaxSize().background(Color(0xFFF5F7FB))) {
+  Bar {
+   IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "بازگشت", tint = Color.White) }
+   Text("سطل زباله (${list.size})", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+   if (list.isNotEmpty()) {
+    TextButton({ onRestore(list) }) { Text("بازیابی همه", color = Color.White) }
+    IconButton({ confirmEmpty = true }) { Icon(Icons.Default.Delete, "خالی کردن سطل", tint = Color.White) }
+   }
+  }
+  Text("مخاطبین حذف‌شده تا ۳۰ روز اینجا نگه داشته می‌شوند.", color = Color.Gray, fontSize = 12.sp, modifier = Modifier.padding(12.dp))
+  if (list.isEmpty()) Box(Modifier.fillMaxSize(), Alignment.Center) { Text("سطل زباله خالی است", color = Color.Gray) }
+  else LazyColumn(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+   items(list, key = { it.file.name }) { t ->
+    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+     Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+      Avatar(t.contact, 40.dp); Spacer(Modifier.width(10.dp))
+      Column(Modifier.weight(1f)) {
+       Text(t.contact.name.ifBlank { "بدون نام" }, fontWeight = FontWeight.SemiBold, color = Color(0xFF172B4D))
+       Text(t.contact.phoneList.firstOrNull() ?: "بدون شماره", color = Color(0xFF65758B), fontSize = 12.sp)
+       Text("حذف: " + fmt.format(java.util.Date(t.deletedAt)), color = Color.Gray, fontSize = 10.sp)
+      }
+      TextButton({ onRestore(listOf(t)) }) { Text("بازیابی") }
+      IconButton({ onDelete(listOf(t)) }) { Icon(Icons.Default.Delete, "حذف دائمی", tint = Color(0xFFC62828)) }
+     }
+    }
+   }
+  }
+ }
+ if (confirmEmpty) AlertDialog(onDismissRequest = { confirmEmpty = false }, title = { Text("خالی کردن سطل زباله؟") },
+  text = { Text("${list.size} مخاطب برای همیشه حذف می‌شوند و دیگر قابل بازیابی نیستند.") },
+  confirmButton = { TextButton({ confirmEmpty = false; onDelete(list) }) { Text("حذف همیشگی") } },
+  dismissButton = { TextButton({ confirmEmpty = false }) { Text("انصراف") } })
 }
