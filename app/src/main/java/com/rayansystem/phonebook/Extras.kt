@@ -15,7 +15,19 @@ import java.io.File
 
 class BackupWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
  override suspend fun doWork(): Result {
-  runBackup(applicationContext, Db.get(applicationContext).dao().all()); return Result.success() }
+  runBackup(applicationContext, Db.get(applicationContext).dao().all())
+  return Result.success()
+ }
+}
+
+class CloudSyncWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
+ override suspend fun doWork(): Result {
+  val dao = Db.get(applicationContext).dao()
+  return try {
+   if (FirebaseCloud.auth()?.currentUser != null) FirebaseCloud.sync(applicationContext, dao)
+   Result.success()
+  } catch (_: Exception) { Result.retry() }
+ }
 }
 
 class CallReceiver : BroadcastReceiver() {
