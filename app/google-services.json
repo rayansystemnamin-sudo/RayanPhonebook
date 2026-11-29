@@ -1,0 +1,21 @@
+{
+  "project_info": {
+    "project_number": "100000000000",
+    "project_id": "rayan-phonebook-namin",
+    "storage_bucket": "rayan-phonebook-namin.appspot.com"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:100000000000:android:abcdef1234567890",
+        "android_client_info": { "package_name": "com.rayansystem.phonebook" }
+      },
+      "oauth_client": [
+        { "client_id": "100000000000-placeholder.apps.googleusercontent.com", "client_type": 3 }
+      ],
+      "api_key": [ { "current_key": "AIzaSyPlaceholderKeyReplaceWithYourFirebaseKey" } ],
+      "services": { "appinvite_service": { "other_platform_oauth_client": [] } }
+    }
+  ],
+  "configuration_version": "1"
+}
